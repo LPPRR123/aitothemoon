@@ -7,6 +7,8 @@ import { buildWorld, ROOM } from './world.js';
 import { FloorReflection } from './floor.js';
 import { Player, bindTouch } from './player.js';
 import { AudioEngine } from './audio.js';
+import { buildPeople } from './people.js';
+import { Brain, CAST } from './brain.js';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -92,6 +94,8 @@ async function boot(saved = {}) {
 
   const world = await buildWorld(scene, reflection, { progress, small, fontsReady });
   const L = world.lights, floorU = world.floorMat.userData.u;
+  const people = buildPeople(scene);
+  world.circles.push(...people.circles);
 
   // image-based light captured from the room itself, so metal and glass reflect the real neon
   const cubeRT = new THREE.WebGLCubeRenderTarget(256, { type: THREE.HalfFloatType });
@@ -181,7 +185,7 @@ async function boot(saved = {}) {
   const choose = (i) => { const o = dlg.options[i]; if (!o) return; audio.sfx('ui', 660 + i * 110); closeDialog(); o.run?.(); };
 
   // the drink on the counter
-  const drink = { def: null, sips: 0, busy: false };
+  const drink = { def: null, sips: 0, busy: false, done: 0 };
   const order = (def) => {
     drink.busy = true; drink.def = null; world.drink.group.visible = false;
     world.bot.state.mode = 'shake'; world.bot.state.modeT = 0; audio.sfx('shake');
@@ -202,21 +206,158 @@ async function boot(saved = {}) {
     drink.sips++; buzz = Math.min(1, buzz + 0.34); pulse = 1;
     const left = 1 - drink.sips / 3;
     d.liquid.scale.y = Math.max(0.02, left); d.liquid.position.y = 0.011 + 0.035 * left;
-    if (drink.sips >= 3) { d.liquid.visible = false; d.glow.material.color.setScalar(0); drink.def = null; setTimeout(() => audio.sfx('clink'), 500); }
+    if (drink.sips >= 3) { d.liquid.visible = false; d.glow.material.color.setScalar(0); drink.def = null; drink.done++; setTimeout(() => audio.sfx('clink'), 500); }
   };
   const talk = () => {
     if (drink.busy) return;
-    if (drink.def) { openDialog('酒保 K-7', '先把手上这杯喝完。我不赶时间，电池还有九十年。', [{ label: '好。' }]); return; }
+    const chatter = { label: '不点酒，聊两句。', note: '自由对话', run: () => openChat(k7) };
+    if (drink.def) { openDialog('酒保 K-7', '先把手上这杯喝完。我不赶时间，电池还有九十年。', [{ label: '好。' }, chatter]); return; }
     const first = !talk.met; talk.met = true;
     openDialog('酒保 K-7', first ? '欢迎来到锈月。外面的雨是酸的，里面的酒不是。喝点什么？' : '还是老规矩，三选一。喝点什么？', [
       ...DRINKS.map((def) => ({ label: def.name, note: def.note, run: () => order(def) })),
+      chatter,
       { label: '先不喝，随便看看。', run: () => say('酒保 K-7', '请便。全息台别用手摸，会串色。', 4) },
     ]);
   };
 
+  // ---------------------------------------------------------------- talking to the guests
+  // Free conversation: what you type goes to a language model with the guest's brief, and the answer is typed out as it arrives.
+  const brain = new Brain();
+  const k7 = { id: 'k7', name: CAST.k7.name, head: world.points.bartender, state: world.bot.state, react() {} };
+  const chat = { open: false, npc: null, busy: false, ctl: null, voice: false, comp: false, compEnd: 0, listening: false, micSend: false };
+  const chatEl = $('chat'), logEl = $('chatLog'), inputEl = $('chatInput'), noteEl = $('chatMode'), micEl = $('chatMic');
+  const typer = { el: null, goal: '', n: 0, acc: 0, npc: null };
+  const typeTo = (el, goal, npc) => { if (typer.el !== el) { typer.n = 0; typer.acc = 0; } typer.el = el; typer.goal = goal; typer.npc = npc; };
+  const typeStep = (dt) => {
+    if (!typer.el || typer.n >= typer.goal.length) return;
+    typer.acc += dt * 46; const add = Math.floor(typer.acc); if (!add) return;
+    typer.acc -= add; typer.n = Math.min(typer.goal.length, typer.n + add);
+    typer.el.textContent = typer.goal.slice(0, typer.n); typer.npc.state.talk = 0.35;
+    if (!(chat.voice && brain.canSpeak) && typer.n % 3 === 0) audio.sfx('voice', CAST[typer.npc.id].blip);
+  };
+  const addLine = (who, text) => {
+    const p = document.createElement('p'), s = document.createElement('span');
+    if (who) { const w = document.createElement('span'); w.className = 'who'; w.textContent = who; p.appendChild(w); } else p.className = 'me';
+    s.className = 'txt'; s.textContent = text; p.appendChild(s); logEl.appendChild(p);
+    while (logEl.children.length > 6) logEl.firstChild.remove();
+    return s;
+  };
+  const refreshNote = (warn) => {
+    const label = !brain.settled ? '正在接通模型…' : { claude: '回答由 Claude 按人设即兴生成', local: `回答由你接入的模型生成 · ${brain.local?.model || '未命名'}`, script: '未接入模型 · 客人只会说几句预设台词' }[brain.mode];
+    noteEl.textContent = warn || label; noteEl.classList.toggle('warn', !!warn);
+    $('chatVoice').hidden = !brain.canSpeak; $('chatVoice').lastElementChild.textContent = chat.voice ? '开' : '关';
+    $('chatSetup').hidden = brain.hosted; $('chatSetup').textContent = brain.mode === 'local' ? '更换模型' : '接入本地模型';
+    micEl.hidden = !brain.dictation;
+  };
+  brain.ready.then(() => { if (chat.open) refreshNote(); });
+  brain.extras.then(() => { chat.voice = !!brain.tts; if (chat.open) refreshNote(); });
+  const clock = () => { const m = 197 + Math.floor(t / 60); return `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
+  // what the guest can see from their seat, handed over with each line
+  const sceneNote = (npc) => {
+    const bits = [`现在 ${clock()}`, audio.playing ? `点唱机在放〈${audio.tracks[audio.track].name.replace(/^A\d\s*/, '')}〉` : '点唱机停着'];
+    if (drink.def) bits.push(`玩家在吧台上有一杯${drink.def.name}，${['还没动', '喝了一口', '喝了两口'][drink.sips] || '快见底了'}`);
+    else if (drink.done) bits.push(`玩家今晚已经喝完 ${drink.done} 杯`);
+    if (buzz > 0.5) bits.push('玩家看起来有点醉');
+    if (t - flashAt < 25) bits.push('窗外刚打过一阵雷');
+    const others = Object.keys(CAST).filter((id) => id !== npc.id && brain.met(id)).map((id) => CAST[id].name);
+    if (others.length) bits.push(`玩家今晚已经和${others.join('、')}说过话`);
+    const n = (brain.history[npc.id]?.length || 0) / 2;
+    bits.push(n ? `这是你们今晚的第 ${n + 1} 轮来回` : '这是玩家第一次跟你搭话');
+    return bits.join('；') + '。';
+  };
+  const stopMic = (send) => { if (!chat.listening) return; chat.micSend = send; Promise.resolve().then(() => brain.dictation?.stop()).catch(() => {}); };
+  const openChat = (npc) => {
+    if (chat.open || dlg.open) return;
+    chat.open = true; chat.npc = npc; npc.state.engaged = true;
+    player.enabled = false; player.keys.clear(); player.move.set(0, 0);
+    hud.classList.add('chatting'); $('subtitle').classList.remove('on');
+    logEl.textContent = ''; inputEl.value = ''; inputEl.placeholder = `对${npc.name}说点什么…`;
+    const line = brain.hello(npc.id);
+    typeTo(addLine(npc.name, ''), line, npc);
+    if (chat.voice && !audio.muted) brain.speak(npc.id, line);
+    refreshNote(); chatEl.classList.add('on'); audio.sfx('ui', 520);
+    if (document.pointerLockElement) document.exitPointerLock?.();
+    inputEl.focus({ preventScroll: true });
+    requestAnimationFrame(() => { if (chat.open && document.activeElement !== inputEl) inputEl.focus({ preventScroll: true }); });
+  };
+  const closeChat = () => {
+    if (!chat.open) return;
+    const npc = chat.npc;
+    chat.ctl?.abort(); chat.ctl = null; chat.busy = false; stopMic(false); brain.hush();
+    chat.open = false; chat.npc = null; npc.state.engaged = false; npc.state.think = false;
+    chatEl.classList.remove('on'); hud.classList.remove('chatting'); $('llmForm').hidden = true; inputEl.blur();
+    player.enabled = true; player.keys.clear();
+    if (!isTouch && !player.dragLook) player.requestLock();
+  };
+  const SORRY = {
+    rate_limited: '说得太快了，歇一会儿再开口。', usage: '这个账号的 Claude 用量暂时用完了，客人接不上话。', session_expired: '登录过期了，重新登录后再来搭话。',
+    local_unreachable: '连不上你填的模型接口：检查地址，以及它是否允许这个页面跨域访问。', local_error: '你接入的模型返回了错误：检查模型名和密钥。',
+  };
+  const sendChat = async (raw) => {
+    const npc = chat.npc, text = String(raw || '').trim().slice(0, 160);
+    if (!npc || !text || chat.busy) return;
+    chat.busy = true; brain.hush(); inputEl.value = '';
+    addLine('', text);
+    const el = addLine(npc.name, '…'), row = el.parentNode; row.classList.add('wait');
+    npc.state.think = true; refreshNote();
+    const ctl = chat.ctl = new AbortController();
+    const show = (s) => { row.classList.remove('wait'); npc.state.think = false; typeTo(el, s, npc); };
+    try {
+      const r = await brain.ask(npc.id, text, sceneNote(npc), { signal: ctl.signal, onText: show });
+      if (ctl.signal.aborted) return;
+      show(r.text); npc.react(r.text);
+      if (chat.voice && !audio.muted) brain.speak(npc.id, r.text);
+      refreshNote(r.denied ? '没有拿到使用 Claude 的许可 · 客人改说预设台词' : '');
+    } catch (e) {
+      const code = e?.code || 'upstream_error';
+      if (code === 'cancelled' || ctl.signal.aborted) row.remove();
+      else if (code === 'refused') { show('（没有接这个话茬，低头看了看杯子。）'); refreshNote(); }
+      else {
+        if (e?.text) show(e.text); else row.remove();
+        refreshNote(SORRY[code === 'rate_limited' && e?.reason === 'usage_limit' ? 'usage' : code] || '线路不好，刚才那句没传过去。再说一遍试试。');
+      }
+    } finally {
+      npc.state.think = false;
+      if (chat.ctl === ctl) { chat.ctl = null; chat.busy = false; if (!isTouch) inputEl.focus({ preventScroll: true }); }
+    }
+  };
+  inputEl.addEventListener('compositionstart', () => { chat.comp = true; });
+  inputEl.addEventListener('compositionend', () => { chat.comp = false; chat.compEnd = performance.now(); });
+  $('chatForm').addEventListener('submit', (e) => { e.preventDefault(); if (chat.comp || performance.now() - chat.compEnd < 60) return; sendChat(inputEl.value); });
+  $('chatBye').addEventListener('click', closeChat);
+  $('chatVoice').addEventListener('click', () => { chat.voice = !chat.voice; if (!chat.voice) brain.hush(); refreshNote(); });
+  $('chatSetup').addEventListener('click', () => {
+    const f = $('llmForm'); f.hidden = !f.hidden; if (f.hidden) return;
+    $('llmBase').value = brain.local?.base || ''; $('llmModel').value = brain.local?.model || ''; $('llmKey').value = brain.local?.key || ''; $('llmBase').focus();
+  });
+  $('llmForm').addEventListener('submit', (e) => { e.preventDefault(); brain.setLocal({ base: $('llmBase').value.trim(), model: $('llmModel').value.trim(), key: $('llmKey').value.trim() }); $('llmForm').hidden = true; refreshNote(); inputEl.focus(); });
+  $('llmOff').addEventListener('click', () => { brain.setLocal(null); $('llmForm').hidden = true; refreshNote(); inputEl.focus(); });
+  // speak instead of typing, where the viewer's app offers it: one click to start, one more to send
+  let heard = '', micBound = false;
+  micEl.addEventListener('click', () => {
+    const d = brain.dictation; if (!d || !chat.open) return;
+    if (chat.listening) { stopMic(true); return; }
+    try {
+      if (!micBound) {
+        micBound = true;
+        d.onPartial(({ text }) => { if (chat.listening) inputEl.value = (heard + text).slice(0, 160); });
+        d.onFinal(({ text }) => { heard += text; inputEl.value = heard.slice(0, 160); });
+        d.onState(({ state }) => {
+          const live = state === 'listening';
+          if (live === chat.listening) return;
+          chat.listening = live; micEl.classList.toggle('live', live);
+          if (!live && chat.micSend && chat.open && inputEl.value.trim()) sendChat(inputEl.value);
+        });
+      }
+      heard = ''; chat.micSend = false; brain.hush();
+      Promise.resolve(d.start()).catch((e) => { if (e?.code === 'not_granted') { brain.dictation = null; refreshNote(); } });
+    } catch { brain.dictation = null; refreshNote(); }
+  });
+
   const P = world.points;
   const things = [
-    { pos: P.bartender, range: 3.4, cone: 0.9, label: '交谈', on: () => !drink.def && !drink.busy, run: talk },
+    { pos: P.bartender, range: 3.4, cone: 0.9, label: '交谈', on: () => !drink.busy, run: talk },
+    ...people.list.map((p) => ({ pos: p.head, range: 2.7, cone: 0.86, label: `和${p.name}搭话`, on: () => true, run: () => openChat(p) })),
     { pos: P.drink, range: 1.7, cone: 0.7, label: '喝一口', on: () => !!drink.def, run: sip },
     { pos: P.juke, range: 2.2, cone: 0.84, label: '换一首', on: () => true, run: () => { const n = audio.nextTrack(); world.jukeState.playing = !!n; toast(n ? `正在播放 · <b>${n}</b>` : '点唱机停了', 4); } },
     { pos: P.vend, range: 2.0, cone: 0.84, label: '买一罐', on: () => true, run: () => { audio.sfx('clunk'); say('', '机器吞了硬币，什么也没掉下来。最后一罐合成荔枝汽水的保质期写着 2091 年。', 6); } },
@@ -226,7 +367,7 @@ async function boot(saved = {}) {
   const fwd = new THREE.Vector3(), v = new THREE.Vector3();
   let target = null;
   const pick = () => {
-    if (!started || dlg.open) return null;
+    if (!started || dlg.open || chat.open) return null;
     camera.getWorldDirection(fwd);
     let best = null, bestDot = 0;
     for (const it of things) {
@@ -236,21 +377,24 @@ async function boot(saved = {}) {
     }
     return best;
   };
-  const interact = () => { if (dlg.open) return; if (target) target.run(); };
+  const interact = () => { if (dlg.open || chat.open) return; if (target) target.run(); };
 
   // controls outside walking
   const setPost = (on) => { postOn = on; $('btnPost').lastElementChild.textContent = on ? '开' : '关'; toast(on ? '后期管线 <b>开</b> · 反射、泛光、镜头、胶片颗粒' : '后期管线 <b>关</b> · 裸光栅化', 3); };
   const cycleQuality = () => { q = (q + 1) % QUALITY.length; dyn = 1; dynCeil = 1; applyQuality(); toast(`画质 <b>${QUALITY[q].name}</b>`, 2.5); };
-  const toggleMute = () => { audio.setMuted(!audio.muted); $('btnMute').lastElementChild.textContent = audio.muted ? '关' : '开'; };
+  const toggleMute = () => { audio.setMuted(!audio.muted); if (audio.muted) brain.hush(); $('btnMute').lastElementChild.textContent = audio.muted ? '关' : '开'; };
   $('btnPost').addEventListener('click', () => setPost(!postOn));
   $('btnQuality').addEventListener('click', cycleQuality);
   $('btnMute').addEventListener('click', toggleMute);
   $('act').addEventListener('click', interact);
   addEventListener('keydown', (e) => {
-    if (!started || e.repeat) return;
-    if (dlg.open && /^Digit[1-9]$/.test(e.code)) { choose(+e.code.slice(5) - 1); return; }
-    if (dlg.open && (e.code === 'KeyE' || e.code === 'Enter') && dlg.options.length === 1) { choose(0); return; }
-    if (e.code === 'KeyE') interact();
+    if (!started) return;
+    if (chat.open) { if (e.code === 'Escape') { e.preventDefault(); closeChat(); } return; } // every other key belongs to the text box
+    if (e.repeat) return;
+    // preventDefault: a key that opens the text box must not also be typed into it
+    if (dlg.open && /^Digit[1-9]$/.test(e.code)) { e.preventDefault(); choose(+e.code.slice(5) - 1); return; }
+    if (dlg.open && (e.code === 'KeyE' || e.code === 'Enter') && dlg.options.length === 1) { e.preventDefault(); choose(0); return; }
+    if (e.code === 'KeyE') { e.preventDefault(); interact(); }
     else if (e.code === 'KeyF') setPost(!postOn);
     else if (e.code === 'KeyQ') cycleQuality();
     else if (e.code === 'KeyM') toggleMute();
@@ -258,7 +402,7 @@ async function boot(saved = {}) {
   });
 
   const pause = $('pause');
-  player.onLockChange = (locked) => { if (started && !isTouch && !player.dragLook) pause.classList.toggle('on', !locked); if (player.dragLook) { pause.classList.remove('on'); if (started) toast('按住鼠标拖动来环顾', 5); } };
+  player.onLockChange = (locked) => { if (started && !isTouch && !player.dragLook) pause.classList.toggle('on', !locked && !chat.open); if (player.dragLook) { pause.classList.remove('on'); if (started) toast('按住鼠标拖动来环顾', 5); } };
   pause.addEventListener('click', () => player.requestLock());
 
   const begin = () => {
@@ -275,7 +419,7 @@ async function boot(saved = {}) {
   startBtn.disabled = false; startBtn.textContent = '推门进去';
 
   // ---------------------------------------------------------------- loop
-  let last = performance.now(), acc = 0, frames = 0, fps = 60, good = 0, slow = 0, nextFlash = 14 + Math.random() * 20, flashAt = -10, frameCount = 0;
+  let last = performance.now(), acc = 0, frames = 0, fps = 60, good = 0, slow = 0, nextFlash = 14 + Math.random() * 20, flashAt = -100, frameCount = 0;
   const rectBase = L.rect.intensity;
   const cine = (tt) => {
     const k = reduced ? 0 : 1;
@@ -288,10 +432,24 @@ async function boot(saved = {}) {
     const real = (now - last) / 1000; last = now;
     const dt = Math.min(0.05, Math.max(0.0001, real)); t += dt; frameCount++;
 
+    // in conversation the view settles on whoever is speaking and tightens a little
+    if (chat.open) {
+      v.copy(chat.npc.head).sub(camera.position); v.y -= 0.2; // aim at the collar, so the face sits above the words
+      const wy = Math.atan2(-v.x, -v.z) - player.yaw, kk = 1 - Math.exp(-dt * 5);
+      player.yaw += Math.atan2(Math.sin(wy), Math.cos(wy)) * kk; player.pitch += (Math.atan2(v.y, Math.hypot(v.x, v.z)) - player.pitch) * kk;
+    }
+    const fov = chat.open && !reduced ? 55 : 66;
+    if (Math.abs(camera.fov - fov) > 0.05) { camera.fov += (fov - camera.fov) * (1 - Math.exp(-dt * 4)); camera.updateProjectionMatrix(); }
     if (started) player.update(dt, t); else cine(t);
     camera.updateMatrixWorld();
     for (const u of world.updaters) u(t, dt, camera);
     world.bot.update(t, dt, camera.position);
+    people.update(t, dt, camera.position);
+    typeStep(dt);
+    if (started && !chat.open && !dlg.open) for (const p of people.list) {
+      if (p.barked || !p.state.near) continue;
+      p.barked = true; if (!$('subtitle').classList.contains('on')) say('', CAST[p.id].bark, 5.5);
+    }
 
     // lightning, then thunder a beat later
     if (t > nextFlash) { flashAt = t; nextFlash = t + 26 + Math.random() * 40; const far = 0.4 + Math.random() * 0.6; setTimeout(() => audio.sfx('thunder', far), 900 + Math.random() * 2200); }
@@ -343,7 +501,7 @@ async function boot(saved = {}) {
 
   window.claude?.hot?.snapshot?.(() => ({ q }));
   window.__demo = {
-    world, scene, camera, renderer, player, audio, begin, get frames() { return frameCount; },
+    world, scene, camera, renderer, player, audio, begin, people, brain, chat, openChat, closeChat, sendChat, get frames() { return frameCount; },
     pose(x, z, yaw, pitch = 0) { player.pos.set(x, 0, z); player.yaw = yaw; player.pitch = pitch; },
     order: (i) => order(DRINKS[i]), setPost, setTime: (v) => { t = v; },
   };

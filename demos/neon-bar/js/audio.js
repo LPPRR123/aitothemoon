@@ -149,7 +149,7 @@ export class AudioEngine {
     if (kind === 'step') { this.burst(t, 180, arg ? 0.07 : 0.045, 0.07, this.master, 900 + Math.random() * 500); }
     else if (kind === 'click') { const g = c.createGain(); this.env(g, t, 0.002, 0.12, 0.08); g.connect(this.master); this.osc('square', 180, t, 0.1, g); this.burst(t, 2000, 0.06, 0.03, this.master); }
     else if (kind === 'ui') { const g = c.createGain(); this.env(g, t, 0.003, 0.05, 0.09); g.connect(this.master); this.osc('sine', arg || 880, t, 0.12, g); }
-    else if (kind === 'voice') { const g = c.createGain(); this.env(g, t, 0.004, 0.035, 0.05); g.connect(this.master); const o = this.osc('square', 300 + Math.random() * 260, t, 0.07, g); o.frequency.linearRampToValueAtTime(260 + Math.random() * 200, t + 0.06); }
+    else if (kind === 'voice') { const g = c.createGain(); this.env(g, t, 0.004, 0.035, 0.05); g.connect(this.master); const k = arg || 1, o = this.osc('square', (300 + Math.random() * 260) * k, t, 0.07, g); o.frequency.linearRampToValueAtTime((260 + Math.random() * 200) * k, t + 0.06); }
     else if (kind === 'shake') { for (let i = 0; i < 16; i++) this.burst(t + i * 0.16 + (i % 2) * 0.03, 2400, 0.12, 0.06, this.master, 9000); }
     else if (kind === 'pour') {
       const s = c.createBufferSource(); s.buffer = this.noise; s.loop = true; const f = c.createBiquadFilter(); f.type = 'bandpass'; f.Q.value = 3;
