@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>锈月酒馆</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link id="fonts" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600&family=Ma+Shan+Zheng&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+<style>
+:root {
+  /* One world only: a bar at 03:17, lit by a rusted moon. Type sits bottom-left over the live scene. */
+  color-scheme: dark;
+  --ink: #05080b;
+  --paper: #f3e7d5;
+  --dim: rgba(243, 231, 213, .58);
+  --rust: #ff8436;
+  --neon: #ff2f7d;
+  --ice: #63e6ff;
+  --line: rgba(243, 231, 213, .16);
+  --font-display: "Ma Shan Zheng", "STKaiti", "KaiTi", "Kaiti SC", serif;
+  --font-ui: "Chakra Petch", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; background: var(--ink); color: var(--paper); font-family: var(--font-ui); overflow: hidden; }
+body { -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; touch-action: none; }
+#stage { position: fixed; inset: 0; }
+#stage canvas { display: block; width: 100%; height: 100%; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+button:focus-visible { outline: 2px solid var(--ice); outline-offset: 3px; }
+
+/* ---------- title ---------- */
+#title {
+  position: fixed; inset: 0; display: flex; flex-direction: column; justify-content: flex-end;
+  padding: clamp(20px, 5vw, 64px);
+  background:
+    linear-gradient(to top, rgba(5, 8, 11, .88) 0%, rgba(5, 8, 11, .35) 38%, rgba(5, 8, 11, 0) 62%),
+    linear-gradient(to right, rgba(5, 8, 11, .55) 0%, rgba(5, 8, 11, 0) 55%);
+  transition: opacity .9s ease, visibility .9s;
+}
+#title.gone { opacity: 0; visibility: hidden; pointer-events: none; }
+.title-grid { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 24px 48px; }
+.title-grid > :first-child { flex: 0 1 auto; min-width: 0; }
+.eyebrow { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; letter-spacing: .22em; color: var(--dim); font-variant-numeric: tabular-nums; }
+.eyebrow b { color: var(--rust); font-weight: 500; }
+h1 {
+  margin: 10px 0 0; font-family: var(--font-display); font-weight: 400; line-height: .95;
+  font-size: clamp(56px, min(12vw, 21vh), 168px); letter-spacing: .02em; white-space: nowrap;
+  color: #ffe9d2; text-shadow: 0 0 22px rgba(255, 132, 54, .55), 0 0 70px rgba(255, 47, 125, .35);
+}
+.latin { margin: 8px 0 0 6px; font-size: clamp(13px, 1.6vw, 17px); letter-spacing: .58em; font-weight: 500; color: var(--ice); }
+#start {
+  margin-top: 28px; display: inline-flex; align-items: center; gap: 14px; min-height: 52px; padding: 0 26px 0 22px;
+  border: 1px solid var(--rust); color: var(--paper); font-size: 18px; letter-spacing: .18em; font-weight: 500;
+  background: rgba(255, 132, 54, .1); transition: background .2s, color .2s, box-shadow .2s;
+}
+#start::after { content: "→"; color: var(--rust); transition: transform .2s, color .2s; }
+#start:not([disabled]):hover { background: var(--rust); color: #1a0d04; box-shadow: 0 0 34px rgba(255, 132, 54, .45); }
+#start:not([disabled]):hover::after { transform: translateX(5px); color: #1a0d04; }
+#start[disabled] { border-color: var(--line); color: var(--dim); cursor: progress; background: none; }
+#start[disabled]::after { content: ""; }
+.aside { flex: 0 1 360px; font-size: 13px; line-height: 1.75; color: var(--dim); }
+.keys { display: grid; grid-template-columns: auto 1fr; gap: 5px 14px; margin: 0 0 16px; }
+.keys dt { color: var(--paper); letter-spacing: .08em; white-space: nowrap; }
+.keys dd { margin: 0; }
+.honest { padding-top: 12px; border-top: 1px solid var(--line); }
+.honest b { color: var(--paper); font-weight: 500; }
+.touch-only { display: none; }
+@media (pointer: coarse) { .touch-only { display: block; } .mouse-only { display: none; } }
+
+/* ---------- hud ---------- */
+#hud { position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity .8s ease .3s; }
+#hud.on { opacity: 1; }
+#hud.hidden { opacity: 0 !important; }
+#cross { position: absolute; left: 50%; top: 50%; width: 5px; height: 5px; margin: -2.5px; border-radius: 50%; background: rgba(243, 231, 213, .7); box-shadow: 0 0 6px rgba(0, 0, 0, .8); transition: transform .15s, background .15s; }
+#cross.hot { transform: scale(2.1); background: var(--rust); }
+#prompt {
+  position: absolute; left: 50%; top: calc(50% + 34px); transform: translateX(-50%); white-space: nowrap;
+  display: flex; align-items: center; gap: 10px; font-size: 14px; letter-spacing: .14em; opacity: 0; transition: opacity .18s;
+  text-shadow: 0 1px 8px #000;
+}
+#prompt.on { opacity: 1; }
+#prompt kbd { font: inherit; min-width: 26px; height: 26px; display: grid; place-items: center; border: 1px solid var(--rust); color: var(--rust); font-weight: 600; background: rgba(5, 8, 11, .55); }
+#subtitle {
+  position: absolute; left: 50%; bottom: clamp(88px, 15vh, 150px); transform: translateX(-50%); width: min(92vw, 640px); text-align: center;
+  font-size: clamp(15px, 2vw, 19px); line-height: 1.6; letter-spacing: .05em; text-shadow: 0 1px 10px #000, 0 0 2px #000; opacity: 0; transition: opacity .35s; text-wrap: balance;
+}
+#subtitle.on { opacity: 1; }
+#subtitle .who { display: block; font-size: 12px; letter-spacing: .3em; color: var(--rust); margin-bottom: 4px; }
+#toast { position: absolute; left: clamp(16px, 3vw, 36px); bottom: clamp(16px, 3vw, 36px); font-size: 13px; letter-spacing: .16em; color: var(--dim); opacity: 0; transition: opacity .3s; text-shadow: 0 1px 6px #000; }
+#toast.on { opacity: 1; }
+#toast b { color: var(--ice); font-weight: 500; }
+#stats { position: absolute; right: clamp(16px, 3vw, 36px); bottom: clamp(16px, 3vw, 36px); font-size: 11px; letter-spacing: .14em; color: var(--dim); font-variant-numeric: tabular-nums; text-align: right; text-shadow: 0 1px 6px #000; }
+#bar { position: absolute; z-index: 2; right: clamp(12px, 2.4vw, 28px); top: clamp(12px, 2.4vw, 28px); display: flex; gap: 8px; pointer-events: auto; }
+#bar button { min-width: 44px; height: 36px; padding: 0 12px; border: 1px solid var(--line); background: rgba(5, 8, 11, .45); font-size: 12px; letter-spacing: .14em; color: var(--dim); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+#bar button:hover { color: var(--paper); border-color: var(--dim); }
+#bar button b { color: var(--paper); font-weight: 500; }
+
+/* dialog */
+#dialog {
+  position: absolute; z-index: 2; left: 50%; bottom: clamp(20px, 6vh, 64px); transform: translate(-50%, 12px); width: min(94vw, 600px);
+  padding: 18px 20px 16px; background: rgba(8, 11, 14, .82); border: 1px solid var(--line); border-left: 2px solid var(--rust);
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); opacity: 0; visibility: hidden; transition: opacity .25s, transform .25s, visibility .25s; pointer-events: auto;
+}
+#dialog.on { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
+#dialog .who { font-size: 12px; letter-spacing: .3em; color: var(--rust); }
+#dialog p { margin: 6px 0 12px; font-size: 16px; line-height: 1.65; min-height: 1.65em; }
+#options { display: flex; flex-direction: column; gap: 6px; }
+#options button { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline; text-align: left; padding: 8px 12px; border: 1px solid var(--line); font-size: 14px; line-height: 1.45; transition: background .15s, border-color .15s; }
+#options button:hover { background: rgba(255, 132, 54, .14); border-color: var(--rust); }
+#options kbd { font: inherit; color: var(--rust); font-weight: 600; }
+#options small { color: var(--dim); font-size: 12px; }
+
+/* pause */
+#pause { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(5, 8, 11, .5); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); opacity: 0; visibility: hidden; transition: opacity .25s, visibility .25s; cursor: pointer; }
+#pause.on { opacity: 1; visibility: visible; }
+#pause div { text-align: center; letter-spacing: .3em; font-size: 15px; }
+#pause small { display: block; margin-top: 10px; color: var(--dim); letter-spacing: .14em; font-size: 12px; }
+
+/* touch */
+#touch { position: absolute; inset: 0; display: none; }
+#touch.on { display: block; }
+#stick { position: absolute; width: 112px; height: 112px; margin: -56px; border-radius: 50%; border: 1px solid var(--line); background: rgba(5, 8, 11, .25); opacity: 0; transition: opacity .15s; }
+#stick.on { opacity: 1; }
+#stick i { position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; margin: -22px; border-radius: 50%; background: rgba(243, 231, 213, .35); }
+#act { position: absolute; right: 22px; bottom: 96px; width: 72px; height: 72px; border-radius: 50%; border: 1px solid var(--rust); background: rgba(255, 132, 54, .16); font-size: 14px; letter-spacing: .1em; pointer-events: auto; opacity: 0; visibility: hidden; transition: opacity .15s, visibility .15s; }
+#act.on { opacity: 1; visibility: visible; }
+
+#fatal { position: fixed; inset: 0; display: none; place-items: center; padding: 24px; text-align: center; line-height: 1.8; background: var(--ink); }
+#fatal.on { display: grid; }
+@media (max-width: 760px), (max-height: 560px) { .aside .keys { display: none; } }
+@media (max-width: 640px) { #stats { display: none; } }
+@media (prefers-reduced-motion: reduce) { * { transition-duration: .01s !important; } }
+</style>
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.min.js", "three/addons/": "./vendor/addons/" } }
+</script>
+</head>
+<body>
+<div id="stage"></div>
+
+<div id="hud">
+  <div id="cross"></div>
+  <div id="prompt"><kbd>E</kbd><span id="promptText"></span></div>
+  <div id="subtitle"></div>
+  <div id="toast"></div>
+  <div id="stats"></div>
+  <div id="bar">
+    <button id="btnPost" type="button" title="切换后期管线 (F)">后期 <b>开</b></button>
+    <button id="btnQuality" type="button" title="切换画质 (Q)">画质 <b>高</b></button>
+    <button id="btnMute" type="button" title="静音 (M)">声音 <b>开</b></button>
+  </div>
+  <div id="dialog">
+    <div class="who" id="dialogWho"></div>
+    <p id="dialogText"></p>
+    <div id="options"></div>
+  </div>
+  <div id="touch">
+    <div id="stick"><i></i></div>
+    <button id="act" type="button">互动</button>
+  </div>
+</div>
+
+<div id="pause"><div>点击继续<small>ESC 释放鼠标</small></div></div>
+
+<div id="title">
+  <div class="title-grid">
+    <div>
+      <div class="eyebrow"><span><b>03:17</b></span><span>雨 · 能见度 400 米</span><span>第 41 层</span></div>
+      <h1>锈月酒馆</h1>
+      <div class="latin">RUST MOON TAVERN</div>
+      <button id="start" type="button" disabled>正在点亮霓虹 0%</button>
+    </div>
+    <div class="aside">
+      <dl class="keys mouse-only">
+        <dt>W A S D</dt><dd>走动，按住 Shift 快走</dd>
+        <dt>鼠标</dt><dd>环顾</dd>
+        <dt>E</dt><dd>交谈、点酒、换歌</dd>
+        <dt>F</dt><dd>开关后期管线，对比裸渲染</dd>
+        <dt>Q · M · H</dt><dd>画质 · 静音 · 隐藏界面</dd>
+      </dl>
+      <div class="touch-only" style="margin-bottom:16px">左半屏拖动走路，右半屏拖动环顾。</div>
+      <div class="honest"><b>实时 WebGL 渲染，贴图全部程序化生成。</b>没有 DLSS，也没有路径追踪：它离照片还有距离，但每一帧都是你的显卡现算的。</div>
+    </div>
+  </div>
+</div>
+
+<div id="fatal"><div id="fatalText"></div></div>
+
+<script type="module" src="./js/main.js"></script>
+</body>
+</html>
